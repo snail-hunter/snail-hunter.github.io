@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cataract Corner</title><meta name="description" content="Whitewater flows, rain and weather for Oregon, Washington and California"><meta name="theme-color" content="#0c1326">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css"><link rel="stylesheet" href="css/style.css">
+</head>
+<body data-tab="map">
+<header id="top">
+  <div class="brand"><img src="img/logo.png" width="64" height="64" alt=""><h1>Cataract Corner</h1></div>
+  <div class="clock"><b id="time"></b><span id="date"></span></div>
+  <section id="weather" class="wx" aria-label="Weather"></section>
+  <div class="insum" id="insum"></div>
+  <a class="btn glink" href="gauges-oregon.html">Gauge list</a>
+  <button id="openset" class="btn">Settings</button>
+</header>
+<div id="notice" role="status" hidden></div>
+<main>
+  <aside id="picks" class="panel" aria-label="Likely to be in"></aside>
+  <section id="mapwrap" aria-label="Map of runs">
+    <div id="map"></div>
+    <div id="tiles" aria-label="Run counts"></div>
+    <div id="layers"></div>
+    <div id="drain"></div>
+    <button id="running" class="btn main" type="button">What's running</button>
+    <div id="legend"></div>
+    <div id="tip" hidden></div>
+    <div id="card" role="dialog" aria-label="Details" hidden></div>
+  </section>
+  <aside id="favs" class="panel" aria-label="Favourite runs"></aside>
+</main>
+<div id="ticker" aria-label="River levels"></div>
+<nav id="tabs" aria-label="Sections"><button data-t="map">Map</button><button data-t="picks">Likely in</button><button data-t="favs">Favourites</button><button data-t="weather">Weather</button><a href="gauges-oregon.html">Gauges</a></nav>
+<dialog id="settings"></dialog>
+<noscript>This page needs JavaScript.</noscript>
+<script src="vendor/leaflet/leaflet.js"></script><script src="js/lib.js"></script><script src="js/account-config.js"></script><script src="js/account.js"></script><script src="js/app.js"></script>
+</body></html>

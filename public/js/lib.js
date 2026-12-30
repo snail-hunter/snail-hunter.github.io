@@ -1,0 +1,83 @@
+// Pure calculations, shared by the page and the tests. No DOM, no network.
+(function (root, make) { typeof module === 'object' ? module.exports = make() : root.Lib = make(); })(this, function () {
+  const HOUR = 3600, STALE = 3 * HOUR, DEAD = 24 * HOUR;
+  // Position of a reading inside a run's range: 0 = low limit, 1 = high limit. Flow is compared on a log scale, stage (ft) linearly.
+  function position(v, run) {
+    const { low, high, unit } = run; if (v == null || low == null) return null;
+    if (high == null) return v < low ? (v > 0 ? Math.log(v / low) : -9) : 0.5;
+    if (unit === 'ft') return (v - low) / (high - low);
+    return v <= 0 ? -9 : Math.log(v / low) / Math.log(high / low);
+  }
+  const STOPS = [[-0.6, [150, 28, 44]], [-0.001, [255, 112, 88]], [0, [190, 218, 84]], [0.3, [62, 201, 104]], [0.7, [38, 194, 122]], [1, [52, 205, 190]], [1.001, [84, 168, 255]], [1.6, [52, 92, 255]]];
+  function colour(t) {
+    if (t == null) return '#8b96ab'; if (t <= STOPS[0][0]) t = STOPS[0][0]; const z = STOPS[STOPS.length - 1]; if (t >= z[0]) t = z[0];
+    let i = 0; while (i < STOPS.length - 2 && t > STOPS[i + 1][0]) i++; const [a, A] = STOPS[i], [b, B] = STOPS[i + 1], k = Math.min(1, Math.max(0, (t - a) / (b - a)));
+    return '#' + A.map((x, n) => Math.round(x + (B[n] - x) * k).toString(16).padStart(2, '0')).join('');
+  }
+  function status(run, gauge, now) {
+    const last = gauge && gauge.obs && gauge.obs.length ? gauge.obs[gauge.obs.length - 1] : null; if (!last) return { key: 'none', label: /^none:/.test(run.gauge) ? 'No live gauge' : 'No reading', t: null, colour: colour(null) };
+    const age = now - last[0], v = last[1], t = position(v, run);
+    if (age > DEAD) return { key: 'none', label: 'No current reading', t: null, colour: colour(null), v, time: last[0], age, stale: true };
+    const key = t == null ? 'none' : t < 0 ? 'low' : t > 1 ? 'high' : 'in', label = t == null ? 'No range yet' : t < 0 ? (run.link === 'log' && !run.mine ? 'Below range' : 'Too low') : t < 0.15 && run.high != null ? 'Low end' : t <= 0.85 || run.high == null ? 'Runnable' : t <= 1 ? 'High end' : run.link === 'log' && !run.mine ? 'Above range' : 'Too high';
+    return { key, label: age > STALE && t != null ? 'Was ' + label.toLowerCase() : label, t, colour: colour(t), v, time: last[0], age, stale: age > STALE };
+  }
+  // Which class button a run belongs to. A run with one harder rapid, like IV (V), stays with its main class.
+  const GROUPS = ['I-II', 'III', 'IV', 'V', 'V+', '?'];
+  const group = r => r.max == null ? '?' : r.max >= 5.5 ? 'V+' : r.max >= 5 ? 'V' : r.max >= 4 ? 'IV' : r.max >= 3 ? 'III' : 'I-II';
+  // Change over about 6 hours, as a fraction. Needs a reading 5 to 8 hours before the latest.
+  function trend(obs) { if (!obs || obs.length < 2) return null; const z = obs[obs.length - 1]; let best = null; for (const p of obs) { const d = z[0] - p[0]; if (d >= 5 * HOUR && d <= 8 * HOUR && (!best || Math.abs(d - 6 * HOUR) < Math.abs(z[0] - best[0] - 6 * HOUR))) best = p; } return best && best[1] ? (z[1] - best[1]) / Math.abs(best[1]) : null; }
+  // Four whole 6-hour forecast periods, starting with the one we are in now.
+  function next24(ends, vals, now) { if (!ends || !vals) return null; const i = ends.findIndex(e => e > now); if (i < 0 || ends[i] - now > 6 * HOUR || i + 4 > ends.length) return null; const s = vals.slice(i, i + 4); if (s.length < 4 || s.some(x => x == null)) return null; return { sum: Math.round(s.reduce((a, b) => a + b, 0) * 100) / 100, from: ends[i] - 6 * HOUR, to: ends[i + 3], parts: s }; }
+  function last24(end, val, now) { return val == null || !end ? null : { sum: val, from: end - 24 * HOUR, to: end, stale: now - end > 36 * HOUR }; }
+  // Does the official forecast keep this run in range for the next 24 h?
+  function outlook(run, gauge, now) { const d = gauge && gauge.fc ? gauge.fc.data.filter(p => p[0] > now && p[0] <= now + 24 * HOUR) : []; if (!d.length) return null; for (const p of d) { const t = position(p[1], run); if (t < 0) return { stays: false, way: 'low', at: p[0] }; if (t > 1) return { stays: false, way: 'high', at: p[0] }; } return { stays: true }; }
+  // "Likely to be in": see README for the plain-language version of this.
+  function picks(runs, gauges, drive, opt, now) {
+    const all = []; for (const run of runs) { const g = gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; if (s.key !== 'in' || s.stale || min == null || min > opt.maxDrive || !opt.classes.includes(group(run))) continue;
+      const o = outlook(run, g, now), tr = trend(g.obs), why = []; if (o && !o.stays && o.at - now < 6 * HOUR) continue; let score = 100 - Math.abs(s.t - 0.5) * 50 - min / opt.maxDrive * 12;
+      if (o && o.stays) why.push('official forecast keeps it in range for 24 h'); else if (o) { score -= 45; why.push(`forecast to go too ${o.way}`); } else { score -= 12; why.push('no official forecast for this gauge'); if (tr != null && ((tr > 0.15 && s.t > 0.7) || (tr < -0.1 && s.t < 0.2))) score -= 20; }
+      if (run.link === 'indirect') { score -= 10; why.push('judged from a gauge on another stretch'); } if (run.miles > 25) { score -= 20; why.push('long or multi-day run'); }
+      all.push({ run, s, min, o, tr, why, score }); }
+    all.sort((a, b) => b.score - a.score); const by = {}, out = []; for (const p of all) { const k = p.run.gauge.split('@')[0]; if (by[k]) { by[k].also.push(p); continue; } if (out.length === 5) continue; p.also = []; by[k] = p; out.push(p); } return { list: out, eligible: all.length };
+  }
+  // "What's running": the nearest runs (by drive) whose fresh reading is in range and at least a third of the way up it.
+  // One run per gauge; others that qualify on the same gauge go in .also. Runs above their range are only counted.
+  const MEDIUM = 1 / 3;
+  function running(runs, gauges, drive, opt, now, n = 5) {
+    const all = []; let above = 0; for (const run of runs) { const g = gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; if (s.t == null || s.stale || run.high == null || min == null || !opt.classes.includes(group(run))) continue; if (s.key === 'high') { if (min <= opt.maxDrive) above++; continue; } if (s.key !== 'in' || s.t < MEDIUM) continue; all.push({ run, s, min, o: outlook(run, g, now), level: s.t < 2 / 3 ? 'Medium' : 'High', far: min > opt.maxDrive, also: [] }); }
+    all.sort((a, b) => a.min - b.min || b.s.t - a.s.t); const by = {}, list = []; for (const p of all) { const k = p.run.gauge.split('@')[0]; if (by[k]) by[k].also.push(p); else if (list.length < n) list.push(by[k] = p); }
+    return { list, above };
+  }
+  const km = (a, b, c, d) => { const r = Math.PI / 180, h = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
+  const roughDrive = (la, lo, r) => Math.round(km(la, lo, r.lat, r.lon) * 1.4 / 70 * 60); // fallback only: straight line x1.4 at 70 km/h
+  function sun(la, lo, date) { // sunrise/sunset, good to a couple of minutes
+    const r = Math.PI / 180, J = Math.floor(date / 864e5) + 2440587.5 + 0.5, n = Math.round(J - 2451545 + lo / 360 + 0.0008), Js = n - lo / 360, M = (357.5291 + 0.98560028 * Js) % 360, C = 1.9148 * Math.sin(M * r) + 0.02 * Math.sin(2 * M * r), L = (M + C + 180 + 102.9372) % 360, T = 2451545 + Js + 0.0053 * Math.sin(M * r) - 0.0069 * Math.sin(2 * L * r), d = Math.asin(Math.sin(L * r) * Math.sin(23.44 * r)), w = Math.acos((Math.sin(-0.833 * r) - Math.sin(la * r) * Math.sin(d)) / (Math.cos(la * r) * Math.cos(d))) / r; const ms = j => (j - 2440587.5) * 864e5; return { rise: ms(T - w / 360), set: ms(T + w / 360) }; }
+  function nwpsSeries(j) { const k = (j.primaryUnits || '').includes('cfs') ? 'primary' : (j.secondaryUnits || '').includes('cfs') ? 'secondary' : null, side = k || 'primary', raw = j[side + 'Units'], m = raw === 'kcfs' ? 1000 : 1; const data = (j.data || []).filter(d => d[side] > -900).map(d => [Math.round(+new Date(d.validTime) / 1000), Math.round(d[side] * m * 100) / 100]); return { unit: raw === 'kcfs' ? 'cfs' : raw, data }; }
+  // Flow of an ungauged stream, from its 3 nearest live gauges. Each gauge's reading is scaled by how much water the two
+  // streams normally carry this month (USGS model); nearer gauges count for more. hy.test is how far off this was on real gauges.
+  function estimate(t, hy, near, now) { const m = new Date(now * 1000).getMonth(); if (!hy || !t || !t.q || !(t.q[m] > 0)) return null;
+    const P = hy.gauges.filter(g => { const r = near[g.id]; return r && r[1] > 0 && now - r[0] < 6 * HOUR && now - r[0] > -900 && Math.max(g.da / t.da, t.da / g.da) < 25; }).map(g => ({ g, k: km(g.at[0], g.at[1], t.at[0], t.at[1]) })).sort((a, b) => a.k - b.k).slice(0, 3); if (P.length < 3) return null;
+    let s = 0, w = 0; for (const p of P) { p.v = near[p.g.id][1]; p.t = near[p.g.id][0]; p.f = hy.method === 'area' ? t.da / p.g.da : t.q[m] / p.g.q[m]; p.est = p.v * p.f; p.w = 1 / Math.max(p.k, 3); s += p.w * Math.log(p.est); w += p.w; } for (const p of P) p.w /= w;
+    const v = Math.exp(s / w), e = hy.test.most; return { v, lo: v / e, hi: v * e, parts: P, far: P[2].k }; }
+  // USGS writes names like "NF AMERICAN R A NORTH FORK DAM CA". Spell them out; leave names that are already mixed case.
+  const WORDS = { ef: 'East Fork', wf: 'West Fork', rd: 'Road', pt: 'Point', us: 'US', id: 'ID', se: 'SE', sw: 'SW', th: 'th', de: 'de', la: 'La', nf: 'North Fork', sf: 'South Fork', mf: 'Middle Fork', fk: 'Fork', n: 'North', no: 'North', s: 'South', e: 'East', w: 'West', m: 'Middle', r: 'River', rv: 'River', c: 'Creek', ck: 'Creek', crk: 'Creek', cr: 'Creek', und: 'und', a: 'at', nr: 'near', blw: 'below', bl: 'below', ab: 'above', abv: 'above', br: 'Bridge', rpds: 'Rapids', pwrplnt: 'Powerplant', at: 'at', near: 'near', above: 'above', below: 'below', of: 'of' };
+  function gaugeName(n) { if (/[a-z]/.test(n.replace(/Mc(?=[A-Z])/g, ''))) return n; const s = n.replace(/\.$/, '').replace(/[ ,]+(OR|WA|CA)$/, '').replace(/JOHN C\.\s*/, 'JOHN@ ').replace(/,(?=\S)/g, ', ').toLowerCase().replace(/[a-z]+/g, (w, i, t) => /@/.test(t[i - 1] || '') ? w : WORDS[w] || w.replace(/^mc(?=.)/, 'mc_').replace(/^[a-z]|_[a-z]/g, x => x.replace('_', '').toUpperCase())).replace('John@', 'John C.'); return s[0].toUpperCase() + s.slice(1); }
+  function needsEst(r, gauges, hy) { const h = hy && hy.runs[r.id], m = gauges[r.gauge]; if (!h || r.link === 'named') return false; if (m.none) return true; const g = (hy.gl || {})[r.gauge.split('@')[0]]; return g ? g.lp !== h.lp || Math.max(g.da / h.da, h.da / g.da) > 1.6 : false; }
+  // Put-in and takeout of a run, with Google Maps links. known: matched to a named place, bridge or confluence. guess: that end is
+  // our estimate. Neither: placed roughly, or by measuring the guide's mileage along the river.
+  function access(r) {
+    if (!r.line || r.line.length < 2) return null; const q = p => p[0].toFixed(4) + '%2C' + p[1].toFixed(4), G = 'https://www.google.com/maps/', L = [r.line[0], r.line[r.line.length - 1]];
+    const say = e => !e || /we estimated$/.test(e) ? '' : e === 'mouth' ? 'the mouth of the creek or river' : e.replace(/^where/, 'the point where');
+    const P = [0, 1].map(i => { const guess = !!(r.guess && r.guess[i]), at = !guess && r.spots && r.spots[i] || L[i]; return { at, place: say(r.ends && r.ends[i]), guess, known: !guess && !!r.ends && !(r.near && r.near[i]), url: `${G}search/?api=1&query=${q(at)}` }; });
+    return { putin: P[0], takeout: P[1], drive: r.guess ? null : `${G}dir/?api=1&origin=${q(P[0].at)}&destination=${q(P[1].at)}&travelmode=driving` };
+  }
+  // Settings from two devices. base = how both looked when last in step. A change on one side wins; if both changed the same thing, mine wins.
+  const canon = o => Array.isArray(o) ? '[' + o.map(canon) + ']' : o && typeof o === 'object' ? '{' + Object.keys(o).sort().filter(k => o[k] !== undefined).map(k => JSON.stringify(k) + ':' + canon(o[k])) + '}' : JSON.stringify(o) || 'null';
+  const sameSettings = (a, b) => canon(a) === canon(b);
+  function mergeSettings(base, mine, theirs) { const out = {}, plain = o => o && typeof o === 'object' && !Array.isArray(o);
+    for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) { const b = (base || {})[k], m = mine[k], t = theirs[k];
+      const v = sameSettings(m, b) ? t : sameSettings(t, b) ? m : Array.isArray(m) && Array.isArray(t) ? [...t.filter(x => m.includes(x) || !(b || []).includes(x)), ...m.filter(x => !t.includes(x) && !(b || []).includes(x))] : ['ranges', 'cls', 'show'].includes(k) && plain(m) && plain(t) ? mergeSettings(b, m, t) : m;
+      if (v !== undefined) out[k] = v; }
+    return out; }
+  return { mergeSettings, sameSettings, access, needsEst, gaugeName, estimate, position, colour, status, trend, next24, last24, outlook, picks, running, km, roughDrive, sun, nwpsSeries, GROUPS, group, HOUR, STALE };
+});

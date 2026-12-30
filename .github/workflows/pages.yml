@@ -1,0 +1,29 @@
+name: Refresh and publish
+on:
+  schedule: [{ cron: '17 * * * *' }]
+  workflow_dispatch:
+  push: { branches: [main] }
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - id: pages
+        uses: actions/configure-pages@v6
+      - name: Start from the last published readings
+        env: { SITE: '${{ steps.pages.outputs.base_url }}' }
+        run: |
+          curl -fsSL -m 30 "$SITE/data/live.json" -o /tmp/live.json && node -e "JSON.parse(require('fs').readFileSync('/tmp/live.json')).gauges.x" && cp /tmp/live.json public/data/live.json || echo "Using the copy in the project"
+      - name: Fetch new readings
+        env: { USGS_API_KEY: '${{ secrets.USGS_API_KEY }}' }
+        run: node fetch/update.js
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: public }
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -6,7 +6,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const num = (v, u) => u === 'ft' ? v.toFixed(1) : (v >= 1000 ? Math.round(v / 10) * 10 : Math.round(v)).toLocaleString('en-US');
 const age = s => s < 90 * 60 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 48 * H ? `${Math.round(s / H)} hr ago` : `${Math.round(s / 86400)} days ago`;
 const notes = {}, notice = (k, t) => { notes[k] = t; const v = Object.values(notes).filter(Boolean), n = $('#notice'); n.hidden = !v.length; n.textContent = v.join('  '); };
-let mine = {}; try { mine = JSON.parse(localStorage.getItem('river-board-v1')).ranges || {}; } catch (e) {}
+let mine = {}, own = {}; try { const s = JSON.parse(localStorage.getItem('river-board-v1')); mine = s.ranges || {}; own = s.corr || {}; } catch (e) {}
 const NAMES = { OR: 'Oregon', WA: 'Washington', CA: 'California' }; const state = document.body.dataset.state; let list = [], ests = [], live = { gauges: {} }, J, hy = null;
 
 const json = async f => { const r = await fetch(`data/${f}.json`, { cache: 'no-cache' }); if (!r.ok) throw Error(f); return r.json(); };
@@ -30,7 +30,7 @@ function row(g) {
   const o = live.gauges[g.id], obs = o ? o.obs : [], z = obs[obs.length - 1], a = z ? now() - z[0] : null, dead = a == null || a > 24 * H, tr = dead ? null : L.trend(obs);
   const lv = dead ? '<span class="mute">No current reading</span>' : `${num(z[1], g.unit)} <small>${g.unit}</small>`;
   const ch = tr == null ? '' : Math.abs(tr) <= 0.03 ? 'steady' : `${tr > 0 ? '▲ up' : '▼ down'} ${Math.round(Math.abs(tr) * 100)}%`;
-  const runs = g.runs.map(r => { const s = L.status(r, o, now()), rg = r.low == null ? '' : r.high == null ? `, ${num(r.low, r.unit)}+` : `, ${num(r.low, r.unit)} to ${num(r.high, r.unit)}`; return `<a class="rn" href="./#run=${encodeURIComponent(r.id)}"><i style="background:${s.colour}"></i>${esc(r.river)}: ${esc(r.section)} <span>${esc(s.label)}${rg}</span></a>${places(r)}`; }).join('');
+  const runs = g.runs.map(r => { if (own[r.id] && hy && L.needsEst(r, J.gauges, hy)) return `<a class="rn" href="./#run=${encodeURIComponent(r.id)}"><i style="background:#8b96ab"></i>${esc(r.river)}: ${esc(r.section)} <span>Uses your own correlation: open to see it</span></a>${places(r)}`; const s = L.status(r, o, now()), rg = r.low == null ? '' : r.high == null ? `, ${num(r.low, r.unit)}+` : `, ${num(r.low, r.unit)} to ${num(r.high, r.unit)}`; return `<a class="rn" href="./#run=${encodeURIComponent(r.id)}"><i style="background:${s.colour}"></i>${esc(r.river)}: ${esc(r.section)} <span>${esc(s.label)}${rg}</span></a>${places(r)}`; }).join('');
   return `<tr class="r"><td class="nm"><a class="name" href="${g.src[0].u}" target="_blank" rel="noopener">${esc(g.name)}</a><span class="ids">${g.src.map(s => `<a href="${s.u}" target="_blank" rel="noopener">${esc(s.t)}</a>`).join(', ')}</span></td><td class="lv">${lv}</td><td class="ch">${ch}</td><td class="rd${a > L.STALE ? ' old' : ''}">${a == null ? '' : age(a)}</td><td class="rs">${runs}</td></tr>`;
 }
 const places = r => { const x = L.access(r); return x ? `<span class="pl">${[['Put-in', x.putin], ['Takeout', x.takeout]].map(([w, e]) => `<a href="${e.url}" target="_blank" rel="noopener" aria-label="${w}${e.known ? '' : ', our estimate'}, ${esc(r.river)}: ${esc(r.section)}, on Google Maps">${w}${e.known ? '' : ' (est.)'}</a>`).join('')}</span>` : ''; };

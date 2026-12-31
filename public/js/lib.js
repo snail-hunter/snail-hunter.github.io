@@ -14,7 +14,10 @@
     let i = 0; while (i < STOPS.length - 2 && t > STOPS[i + 1][0]) i++; const [a, A] = STOPS[i], [b, B] = STOPS[i + 1], k = Math.min(1, Math.max(0, (t - a) / (b - a)));
     return '#' + A.map((x, n) => Math.round(x + (B[n] - x) * k).toString(16).padStart(2, '0')).join('');
   }
+  // A run judged by the user's own correlation carries its result in run.live (see ownRun), which replaces the gauge.
   function status(run, gauge, now) {
+    if (run.live) { gauge = run.live; if (gauge.miss) return { key: 'none', label: 'Correlation needs data', t: null, colour: colour(null) };
+      if (gauge.q) { const [label, t] = LEVELS[gauge.q], age = now - gauge.t; return { key: t < 0 ? 'low' : t > 1 ? 'high' : 'in', label: age > STALE ? 'Was ' + label.toLowerCase() : label, t, colour: colour(t), time: gauge.t, age, stale: age > STALE }; } }
     const last = gauge && gauge.obs && gauge.obs.length ? gauge.obs[gauge.obs.length - 1] : null; if (!last) return { key: 'none', label: /^none:/.test(run.gauge) ? 'No live gauge' : 'No reading', t: null, colour: colour(null) };
     const age = now - last[0], v = last[1], t = position(v, run);
     if (age > DEAD) return { key: 'none', label: 'No current reading', t: null, colour: colour(null), v, time: last[0], age, stale: true };
@@ -31,21 +34,22 @@
   function last24(end, val, now) { return val == null || !end ? null : { sum: val, from: end - 24 * HOUR, to: end, stale: now - end > 36 * HOUR }; }
   // Does the official forecast keep this run in range for the next 24 h?
   function outlook(run, gauge, now) { const d = gauge && gauge.fc ? gauge.fc.data.filter(p => p[0] > now && p[0] <= now + 24 * HOUR) : []; if (!d.length) return null; for (const p of d) { const t = position(p[1], run); if (t < 0) return { stays: false, way: 'low', at: p[0] }; if (t > 1) return { stays: false, way: 'high', at: p[0] }; } return { stays: true }; }
+  const gaugeKey = r => r.live ? 'own:' + r.id : r.gauge.split('@')[0]; // runs on one gauge are listed together
   // "Likely to be in": see README for the plain-language version of this.
   function picks(runs, gauges, drive, opt, now) {
-    const all = []; for (const run of runs) { const g = gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; if (s.key !== 'in' || s.stale || min == null || min > opt.maxDrive || !opt.classes.includes(group(run))) continue;
+    const all = []; for (const run of runs) { const g = run.live || gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; if (s.key !== 'in' || s.stale || min == null || min > opt.maxDrive || !opt.classes.includes(group(run))) continue;
       const o = outlook(run, g, now), tr = trend(g.obs), why = []; if (o && !o.stays && o.at - now < 6 * HOUR) continue; let score = 100 - Math.abs(s.t - 0.5) * 50 - min / opt.maxDrive * 12;
-      if (o && o.stays) why.push('official forecast keeps it in range for 24 h'); else if (o) { score -= 45; why.push(`forecast to go too ${o.way}`); } else { score -= 12; why.push('no official forecast for this gauge'); if (tr != null && ((tr > 0.15 && s.t > 0.7) || (tr < -0.1 && s.t < 0.2))) score -= 20; }
+      if (o && o.stays) why.push('official forecast keeps it in range for 24 h'); else if (o) { score -= 45; why.push(`forecast to go too ${o.way}`); } else { score -= 12; why.push(run.live ? 'worked out by your own correlation' : 'no official forecast for this gauge'); if (tr != null && ((tr > 0.15 && s.t > 0.7) || (tr < -0.1 && s.t < 0.2))) score -= 20; }
       if (run.link === 'indirect') { score -= 10; why.push('judged from a gauge on another stretch'); } if (run.miles > 25) { score -= 20; why.push('long or multi-day run'); }
       all.push({ run, s, min, o, tr, why, score }); }
-    all.sort((a, b) => b.score - a.score); const by = {}, out = []; for (const p of all) { const k = p.run.gauge.split('@')[0]; if (by[k]) { by[k].also.push(p); continue; } if (out.length === 5) continue; p.also = []; by[k] = p; out.push(p); } return { list: out, eligible: all.length };
+    all.sort((a, b) => b.score - a.score); const by = {}, out = []; for (const p of all) { const k = gaugeKey(p.run); if (by[k]) { by[k].also.push(p); continue; } if (out.length === 5) continue; p.also = []; by[k] = p; out.push(p); } return { list: out, eligible: all.length };
   }
   // "What's running": the nearest runs (by drive) whose fresh reading is in range and at least a third of the way up it.
   // One run per gauge; others that qualify on the same gauge go in .also. Runs above their range are only counted.
   const MEDIUM = 1 / 3;
   function running(runs, gauges, drive, opt, now, n = 5) {
-    const all = []; let above = 0; for (const run of runs) { const g = gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; if (s.t == null || s.stale || run.high == null || min == null || !opt.classes.includes(group(run))) continue; if (s.key === 'high') { if (min <= opt.maxDrive) above++; continue; } if (s.key !== 'in' || s.t < MEDIUM) continue; all.push({ run, s, min, o: outlook(run, g, now), level: s.t < 2 / 3 ? 'Medium' : 'High', far: min > opt.maxDrive, also: [] }); }
-    all.sort((a, b) => a.min - b.min || b.s.t - a.s.t); const by = {}, list = []; for (const p of all) { const k = p.run.gauge.split('@')[0]; if (by[k]) by[k].also.push(p); else if (list.length < n) list.push(by[k] = p); }
+    const all = []; let above = 0; for (const run of runs) { const g = run.live || gauges[run.gauge], s = status(run, g, now), min = drive[run.id]; const q = run.live && run.live.q; if (s.t == null || s.stale || (run.high == null && !q) || q === 'in' || min == null || !opt.classes.includes(group(run))) continue; if (s.key === 'high') { if (min <= opt.maxDrive) above++; continue; } if (s.key !== 'in' || s.t < MEDIUM) continue; all.push({ run, s, min, o: outlook(run, g, now), level: s.t < 2 / 3 ? 'Medium' : 'High', far: min > opt.maxDrive, also: [] }); }
+    all.sort((a, b) => a.min - b.min || b.s.t - a.s.t); const by = {}, list = []; for (const p of all) { const k = gaugeKey(p.run); if (by[k]) by[k].also.push(p); else if (list.length < n) list.push(by[k] = p); }
     return { list, above };
   }
   const km = (a, b, c, d) => { const r = Math.PI / 180, h = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
@@ -71,12 +75,33 @@
     const P = [0, 1].map(i => { const guess = !!(r.guess && r.guess[i]), at = !guess && r.spots && r.spots[i] || L[i]; return { at, place: say(r.ends && r.ends[i]), guess, known: !guess && !!r.ends && !(r.near && r.near[i]), url: `${G}search/?api=1&query=${q(at)}` }; });
     return { putin: P[0], takeout: P[1], drive: r.guess ? null : `${G}dir/?api=1&origin=${q(P[0].at)}&destination=${q(P[1].at)}&travelmode=driving` };
   }
+  // ---------- a user's own correlation for a run without a gauge
+  // c = { g: [{ id, u }] 1 to 3 gauges, called A, B, C; out: 'cfs' | 'ft' | 'level' | 'in'; rules: [{ if: [{ x: 'A'|'B'|'C'|'R', op: '>='|'<', v }], then }] }
+  // Numbers: m (a multiplier per gauge), rain (per inch), add, then every rule that is true changes the result: then = { op: '*'|'+', v }. low and high are the range.
+  // Words: the first rule that is true decides: then = a key of LEVELS. If none is true, other decides. R = inches of rain in the prior 24 h.
+  const LEVELS = { low: ['Too low', -0.3], lo: ['Low', 0.15], med: ['Medium', 0.5], hi: ['High', 0.85], in: ['In', 0.5], high: ['Too high', 1.3] }, CHOICES = { level: ['low', 'lo', 'med', 'hi', 'high'], in: ['low', 'in', 'high'] }, ABC = ['A', 'B', 'C'];
+  const isN = v => typeof v === 'number' && isFinite(v), numeric = c => c.out === 'cfs' || c.out === 'ft';
+  // What is wrong with it, in plain words. '' = ready to use.
+  function checkOwn(c) { if (!c || !Array.isArray(c.g) || !c.g.length || c.g.length > 3 || c.g.some(g => !g || !g.id)) return 'Pick one to three gauges.'; if (new Set(c.g.map(g => g.id)).size < c.g.length) return 'Pick a different gauge each time.';
+    if (!numeric(c) && !CHOICES[c.out]) return 'Pick what the result should be.'; if (!Array.isArray(c.rules)) return 'The rules could not be read.'; const K = [...ABC.slice(0, c.g.length), 'R'];
+    if (numeric(c)) { if (!Array.isArray(c.m) || c.g.some((_, i) => !isN(c.m[i]))) return 'Give each gauge a number to multiply by. Use 0 to leave it out of the sum.'; if (!isN(c.rain) || !isN(c.add)) return 'Fill in the rain and "plus" boxes. Use 0 for none.'; if (c.high != null && c.low == null) return 'Fill in "too low below", or leave both range boxes empty.'; if (c.low != null && !(c.low > 0) || c.high != null && !(c.high > c.low)) return 'The high number must be bigger than the low one, and both above zero.'; }
+    for (const [i, r] of c.rules.entries()) { const n = 'Rule ' + (i + 1); if (!r || !Array.isArray(r.if) || !r.if.length) return n + ' needs a condition.'; if (r.if.some(q => !q || !K.includes(q.x) || !['>=', '<'].includes(q.op) || !isN(q.v))) return n + ' has a condition without a number.'; if (numeric(c) ? !r.then || !['*', '+'].includes(r.then.op) || !isN(r.then.v) : !CHOICES[c.out].includes(r.then)) return n + ' needs a result.'; }
+    return numeric(c) || CHOICES[c.out].includes(c.other) ? '' : 'Pick what to show when no rule is true.'; }
+  // read(gauge) -> [time, value]; rain = last24(). Anything it needs that is missing or old gives { miss }, never a guess.
+  function runOwn(c, read, rain, now) { const bad = checkOwn(c); if (bad) return { bad, miss: [], V: {}, hits: [] }; const V = {}, miss = []; let t = Infinity;
+    const uses = i => numeric(c) && c.m[i] !== 0 || c.rules.some(r => r.if.some(q => q.x === ABC[i])), any = c.g.some((_, i) => uses(i)); // a gauge nothing refers to cannot block the answer
+    c.g.forEach((g, i) => { if (any && !uses(i)) return; const z = read(g); if (!z || now - z[0] > DEAD || !isN(z[1])) miss.push(ABC[i]); else { V[ABC[i]] = z[1]; t = Math.min(t, z[0]); } });
+    if (rain && !rain.stale) V.R = rain.sum; else if (numeric(c) && c.rain || c.rules.some(r => r.if.some(q => q.x === 'R'))) miss.push('R'); if (miss.length) return { miss, V, hits: [] };
+    const hits = c.rules.map((r, i) => r.if.every(q => q.op === '<' ? V[q.x] < q.v : V[q.x] >= q.v) ? i : -1).filter(i => i >= 0);
+    if (!numeric(c)) return { t, V, hits: hits.slice(0, 1), q: hits.length ? c.rules[hits[0]].then : c.other };
+    let v = c.add + (c.rain ? c.rain * V.R : 0); c.g.forEach((_, i) => { if (c.m[i]) v += c.m[i] * V[ABC[i]]; }); const base = v; for (const i of hits) { const e = c.rules[i].then; v = e.op === '*' ? v * e.v : v + e.v; } return { t, V, hits, base, v: Math.max(0, v) }; }
+  function ownRun(run, c, res) { const n = numeric(c); return { ...run, own: c, res, unit: n ? c.out : '', low: n && c.low != null ? c.low : null, high: n && c.high != null ? c.high : null, link: 'own', mine: true, live: { obs: res.v != null ? [[res.t, res.v]] : [], q: res.q, t: res.t, miss: res.bad || res.miss ? res.miss : null } }; }
   // Settings from two devices. base = how both looked when last in step. A change on one side wins; if both changed the same thing, mine wins.
   const canon = o => Array.isArray(o) ? '[' + o.map(canon) + ']' : o && typeof o === 'object' ? '{' + Object.keys(o).sort().filter(k => o[k] !== undefined).map(k => JSON.stringify(k) + ':' + canon(o[k])) + '}' : JSON.stringify(o) || 'null';
   const sameSettings = (a, b) => canon(a) === canon(b);
   function mergeSettings(base, mine, theirs) { const out = {}, plain = o => o && typeof o === 'object' && !Array.isArray(o);
     for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) { const b = (base || {})[k], m = mine[k], t = theirs[k];
-      const v = sameSettings(m, b) ? t : sameSettings(t, b) ? m : Array.isArray(m) && Array.isArray(t) ? [...t.filter(x => m.includes(x) || !(b || []).includes(x)), ...m.filter(x => !t.includes(x) && !(b || []).includes(x))] : ['ranges', 'cls', 'show'].includes(k) && plain(m) && plain(t) ? mergeSettings(b, m, t) : m;
+      const v = sameSettings(m, b) ? t : sameSettings(t, b) ? m : Array.isArray(m) && Array.isArray(t) ? [...t.filter(x => m.includes(x) || !(b || []).includes(x)), ...m.filter(x => !t.includes(x) && !(b || []).includes(x))] : ['ranges', 'cls', 'show', 'corr'].includes(k) && plain(m) && plain(t) ? mergeSettings(b, m, t) : m;
       if (v !== undefined) out[k] = v; }
     return out; }
   // Weather Service grid: {uom, values:[{validTime:'start/duration', value}]} -> inches between two times (seconds). null unless the forecast covers all of it.
@@ -91,5 +116,5 @@
     for (let k = 1; k < P.length; k++) { const [z0, t0] = P[k - 1], [z1, t1] = P[k]; if (t0 > 0 && t1 <= 0) top = Math.max(top, z0 + (z1 - z0) * t0 / (t0 - t1)); } return top; }
   // Hourly freezing level in metres -> lowest and highest over the 24 h from a given time, to the nearest 100 ft. null when hours are missing.
   function freezing(h, from) { if (!h || !h.time) return null; const v = h.time.map((t, i) => [t, freezeTop(h, i)]).filter(([t, x]) => t > from - 3600 && t <= from + 86400 && x != null).map(p => Math.max(0, p[1])); if (v.length < 22) return null; const r = x => Math.round(x * 3.28084 / 100) * 100; return { now: r(v[0]), low: r(Math.min(...v)), high: r(Math.max(...v)) }; }
-  return { FZ_LEVELS, gridInches, inches, freezing, mergeSettings, sameSettings, access, needsEst, gaugeName, estimate, position, colour, status, trend, next24, last24, outlook, picks, running, km, roughDrive, sun, nwpsSeries, GROUPS, group, HOUR, STALE };
+  return { LEVELS, CHOICES, ABC, numeric, checkOwn, runOwn, ownRun, FZ_LEVELS, gridInches, inches, freezing, mergeSettings, sameSettings, access, needsEst, gaugeName, estimate, position, colour, status, trend, next24, last24, outlook, picks, running, km, roughDrive, sun, nwpsSeries, GROUPS, group, HOUR, STALE };
 });

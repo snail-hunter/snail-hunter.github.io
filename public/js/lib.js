@@ -79,5 +79,13 @@
       const v = sameSettings(m, b) ? t : sameSettings(t, b) ? m : Array.isArray(m) && Array.isArray(t) ? [...t.filter(x => m.includes(x) || !(b || []).includes(x)), ...m.filter(x => !t.includes(x) && !(b || []).includes(x))] : ['ranges', 'cls', 'show'].includes(k) && plain(m) && plain(t) ? mergeSettings(b, m, t) : m;
       if (v !== undefined) out[k] = v; }
     return out; }
-  return { mergeSettings, sameSettings, access, needsEst, gaugeName, estimate, position, colour, status, trend, next24, last24, outlook, picks, running, km, roughDrive, sun, nwpsSeries, GROUPS, group, HOUR, STALE };
+  // Weather Service grid: {uom, values:[{validTime:'start/duration', value}]} -> inches between two times (seconds). null unless the forecast covers all of it.
+  const span = v => { const [s, d] = v.split('/'), m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/.exec(d || ''); return m ? [Date.parse(s) / 1e3, (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60] : null; };
+  function gridInches(q, from, to) { if (!q || !Array.isArray(q.values) || !/(^|:)mm$/.test(q.uom || '')) return null; let sum = 0, got = 0;
+    for (const x of q.values) { const p = span(x.validTime); if (!p || !p[1] || x.value == null) continue; const o = Math.min(to, p[0] + p[1]) - Math.max(from, p[0]); if (o > 0) { sum += x.value * o / p[1]; got += o; } }
+    return got >= to - from - 1 ? sum / 25.4 : null; }
+  const inches = v => v == null ? 'no estimate' : v < 0.001 ? '0 in' : v < 0.01 ? 'under 0.01 in' : v.toFixed(2) + ' in';
+  // Hourly freezing level in metres -> lowest and highest over the next 24 h, to the nearest 100 ft. null when hours are missing.
+  function freezing(h, now) { if (!h || !h.time) return null; const v = h.time.map((t, i) => [t, h.freezing_level_height[i]]).filter(([t, x]) => t > now - 3600 && t <= now + 86400 && x != null).map(p => Math.max(0, p[1])); if (v.length < 22) return null; const r = x => Math.round(x * 3.28084 / 100) * 100; return { now: r(v[0]), low: r(Math.min(...v)), high: r(Math.max(...v)) }; }
+  return { gridInches, inches, freezing, mergeSettings, sameSettings, access, needsEst, gaugeName, estimate, position, colour, status, trend, next24, last24, outlook, picks, running, km, roughDrive, sun, nwpsSeries, GROUPS, group, HOUR, STALE };
 });

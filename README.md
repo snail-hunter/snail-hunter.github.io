@@ -1,6 +1,6 @@
 # Cataract Corner
 
-A whitewater dashboard for Oregon, Washington and California: flows, rain and weather for 259 runs. Data comes from USGS, NOAA, the Northwest and California-Nevada River Forecast Centers and the National Weather Service.
+A whitewater dashboard for Oregon, Washington and California: flows, rain and weather for 259 runs. Data comes from USGS, NOAA, the Northwest and California-Nevada River Forecast Centers and the National Weather Service. Freezing levels are from NOAA's GFS model, through [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
 
 This folder is generated. Flow ranges are guidance, not advice: check access, wood and hazards yourself before you go.
 

@@ -1,0 +1,16 @@
+rules_version = '2';
+// Paste into Firebase console > Firestore Database > Rules. One document per person, named by their account id.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /dashboards/{uid} {
+      function owner() { return request.auth != null && request.auth.uid == uid; }
+      allow get, delete: if owner();
+      allow create, update: if owner()
+        && request.resource.data.keys().hasOnly(['settings', 'updated'])
+        && request.resource.data.settings is string
+        && request.resource.data.settings.size() < 60000
+        && request.resource.data.updated == request.time;
+    }
+    // Everything else, including listing other people's dashboards, is refused because no rule allows it.
+  }
+}
